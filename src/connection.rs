@@ -5,6 +5,7 @@
 
 use nalgebra::DMatrix;
 
+use crate::error::{require, sorted_eigen, zero_tol, SheafError, MAX_DIM};
 use crate::graph::Graph;
 
 /// Connection Laplacian for a vector bundle on a graph.
@@ -26,8 +27,29 @@ impl ConnectionLaplacian {
     ///
     /// L_conn = block matrix where block (u,u) = deg(u)*I,
     /// block (u,v) = -ρ_{vu} for each edge (u,v).
-    pub fn build(graph: &Graph, d: usize, connections: Vec<DMatrix<f64>>) -> Self {
+    /// One orthogonal d x d matrix per edge.
+    pub fn build(
+        graph: &Graph,
+        d: usize,
+        connections: Vec<DMatrix<f64>>,
+    ) -> Result<Self, SheafError> {
         let n = graph.n;
+        require(
+            d <= MAX_DIM && n.saturating_mul(d) <= MAX_DIM,
+            "total dimension is over MAX_DIM",
+        )?;
+        require(
+            connections.len() == graph.num_edges()
+                && graph.edges.iter().all(|&(u, v)| u < n && v < n),
+            "one connection per edge",
+        )?;
+        for c in &connections {
+            require(c.shape() == (d, d), "a connection is not d x d")?;
+            require(
+                (c.transpose() * c - DMatrix::identity(d, d)).iter().all(|x| x.abs() < 1e-8),
+                "a connection is not orthogonal",
+            )?;
+        }
         let total = n * d;
         let mut l = DMatrix::zeros(total, total);
 
@@ -64,31 +86,18 @@ impl ConnectionLaplacian {
             }
         }
 
-        let eig = l.clone().symmetric_eigen();
-        let mut pairs: Vec<(f64, nalgebra::DVector<f64>)> = eig
-            .eigenvalues
-            .iter()
-            .zip(eig.eigenvectors.column_iter())
-            .map(|(&val, col)| (val, col.into_owned()))
-            .collect();
-        pairs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-        let eigenvalues: Vec<f64> = pairs.iter().map(|(v, _)| *v).collect();
-        let eigenvectors = if pairs.is_empty() {
-            DMatrix::zeros(0, 0)
-        } else {
-            let cols: Vec<_> = pairs.iter().map(|(_, v)| v.clone()).collect();
-            DMatrix::from_columns(&cols)
-        };
+        let (eigenvalues, eigenvectors) = sorted_eigen(&l)?;
 
-        ConnectionLaplacian {
+        Ok(ConnectionLaplacian {
             l,
             eigenvalues,
             eigenvectors,
-        }
+        })
     }
 
     /// Trivial connection (identity maps).
-    pub fn trivial(graph: &Graph, d: usize) -> Self {
+    pub fn trivial(graph: &Graph, d: usize) -> Result<Self, SheafError> {
+        require(d <= MAX_DIM && graph.n.saturating_mul(d) <= MAX_DIM, "total dimension is over MAX_DIM")?;
         let connections: Vec<DMatrix<f64>> = (0..graph.num_edges())
             .map(|_| DMatrix::identity(d, d))
             .collect();
@@ -97,19 +106,14 @@ impl ConnectionLaplacian {
 
     /// Spectral gap (smallest nonzero eigenvalue).
     pub fn spectral_gap(&self) -> Option<f64> {
-        for &ev in &self.eigenvalues {
-            if ev > 1e-8 {
-                return Some(ev);
-            }
-        }
-        None
+        self.eigenvalues.iter().find(|&&ev| ev > zero_tol(&self.eigenvalues)).copied()
     }
 
     /// Kernel dimension.
     pub fn kernel_dim(&self) -> usize {
         self.eigenvalues
             .iter()
-            .filter(|&&ev| ev.abs() < 1e-8)
+            .filter(|&&ev| ev.abs() <= zero_tol(&self.eigenvalues))
             .count()
     }
 }
@@ -122,8 +126,8 @@ mod tests {
     #[test]
     fn test_trivial_connection_is_block_laplacian() {
         // Trivial connection with d=1 on path(3) should give graph Laplacian.
-        let g = Graph::path(3);
-        let cl = ConnectionLaplacian::trivial(&g, 1);
+        let g = Graph::path(3).unwrap();
+        let cl = ConnectionLaplacian::trivial(&g, 1).unwrap();
         let gl = g.laplacian();
         for i in 0..3 {
             for j in 0..3 {
@@ -134,12 +138,12 @@ mod tests {
 
     #[test]
     fn test_connection_laplacian_psd() {
-        let g = Graph::cycle(4);
+        let g = Graph::cycle(4).unwrap();
         let d = 2;
         let connections: Vec<DMatrix<f64>> = (0..g.num_edges())
             .map(|_| DMatrix::identity(d, d))
             .collect();
-        let cl = ConnectionLaplacian::build(&g, d, connections);
+        let cl = ConnectionLaplacian::build(&g, d, connections).unwrap();
         for &ev in &cl.eigenvalues {
             assert!(ev >= -1e-8, "negative eigenvalue: {}", ev);
         }
@@ -147,16 +151,16 @@ mod tests {
 
     #[test]
     fn test_kernel_dim_trivial_connected() {
-        let g = Graph::complete(3);
-        let cl = ConnectionLaplacian::trivial(&g, 2);
+        let g = Graph::complete(3).unwrap();
+        let cl = ConnectionLaplacian::trivial(&g, 2).unwrap();
         // Trivial connection on connected graph: kernel dim = d = 2
         assert_eq!(cl.kernel_dim(), 2);
     }
 
     #[test]
     fn test_symmetric() {
-        let g = Graph::cycle(5);
-        let cl = ConnectionLaplacian::trivial(&g, 3);
+        let g = Graph::cycle(5).unwrap();
+        let cl = ConnectionLaplacian::trivial(&g, 3).unwrap();
         let n = cl.l.nrows();
         for i in 0..n {
             for j in 0..n {
@@ -168,7 +172,7 @@ mod tests {
     #[test]
     fn test_nontrivial_connection() {
         // Rotation connections on a cycle
-        let g = Graph::cycle(4);
+        let g = Graph::cycle(4).unwrap();
         let d = 2;
         let angle = std::f64::consts::PI / 4.0;
         let rot = DMatrix::from_row_slice(
@@ -177,7 +181,7 @@ mod tests {
             &[angle.cos(), -angle.sin(), angle.sin(), angle.cos()],
         );
         let connections: Vec<DMatrix<f64>> = (0..g.num_edges()).map(|_| rot.clone()).collect();
-        let cl = ConnectionLaplacian::build(&g, d, connections);
+        let cl = ConnectionLaplacian::build(&g, d, connections).unwrap();
         // Should still be PSD
         for &ev in &cl.eigenvalues {
             assert!(ev >= -1e-8);

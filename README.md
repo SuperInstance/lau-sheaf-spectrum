@@ -4,7 +4,7 @@
 
 `lau-sheaf-spectrum` sits at the intersection of **sheaf theory** and **spectral graph theory**. A cellular sheaf on a graph assigns vector spaces (stalks) to vertices and edges with linear restriction maps. The **sheaf Laplacian** L = DᵀD generalizes the graph Laplacian, and its spectral properties encode the global structure of the sheaf: harmonic sections, synchronization feasibility, diffusion behavior, and cohomology.
 
-This crate provides the spectral toolkit for working with such sheaves — from computing eigenvalues to training neural networks that respect the sheaf structure.
+This crate provides the spectral toolkit for working with such sheaves — from computing eigenvalues to running forward passes of sheaf network layers (there is no training).
 
 ## Key Idea
 
@@ -31,7 +31,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-lau-sheaf-spectrum = "0.1.0"
+lau-sheaf-spectrum = "0.2"
 ```
 
 Requires **Rust 2021 edition**. Dependencies:
@@ -48,18 +48,21 @@ Requires **Rust 2021 edition**. Dependencies:
 use lau_sheaf_spectrum::prelude::*;
 
 // Create graphs
-let g = Graph::complete(5);
-let path = Graph::path(4);
-let cycle = Graph::cycle(6);
+let g = Graph::complete(5).unwrap();
+let path = Graph::path(4).unwrap();
+let cycle = Graph::cycle(6).unwrap();
 
 // Constant sheaf: every vertex gets R^d, every restriction is identity
-let sheaf = Sheaf::constant(&g, 3); // 3D stalks
+let sheaf = Sheaf::constant(&g, 3).unwrap(); // 3D stalks
 ```
 
 ### Sheaf Laplacian and spectral analysis
 
 ```rust
-let sl = SheafLaplacian::build(&sheaf, &g);
+use lau_sheaf_spectrum::prelude::*;
+let g = Graph::complete(5).unwrap();
+let sheaf = Sheaf::constant(&g, 1).unwrap();
+let sl = SheafLaplacian::build(&sheaf, &g).unwrap();
 
 println!("Matrix size: {}×{}", sl.l.nrows(), sl.l.ncols());
 println!("Kernel dim (H⁰): {}", sl.kernel_dim());
@@ -72,10 +75,14 @@ println!("Eigenvalues: {:?}", sl.eigenvalues);
 ### Hodge decomposition
 
 ```rust
-let hodge = HodgeDecomposition::compute(&sheaf, &g);
+use lau_sheaf_spectrum::prelude::*;
+use nalgebra::DVector;
+let g = Graph::complete(5).unwrap();
+let sheaf = Sheaf::constant(&g, 1).unwrap();
+let hodge = HodgeDecomposition::compute(&sheaf, &g).unwrap();
 
 println!("Betti-0 (harmonic dim): {}", hodge.betti_0());
-println!("Image dim: {}", hodge.image_dim());
+println!("Image dim: {}", hodge.image_dim);
 
 // Any section splits into harmonic + image components
 let x = DVector::from_fn(sheaf.total_vertex_dim(), |i, _| (i as f64 + 1.0).sin());
@@ -87,27 +94,32 @@ println!("Is harmonic: {}", hodge.is_harmonic(&harmonic));
 ### Sheaf diffusion (heat equation)
 
 ```rust
-let diff = SheafDiffusion::new(&sheaf, &g);
+use lau_sheaf_spectrum::prelude::*;
+use nalgebra::DVector;
+let g = Graph::complete(5).unwrap();
+let sheaf = Sheaf::constant(&g, 1).unwrap();
+let diff = SheafDiffusion::new(&sheaf, &g).unwrap();
 
 // Continuous: x(t) = exp(-tL) x(0)
 let x0 = DVector::from_vec(vec![10.0, -5.0, 3.0, -8.0, 0.0]);
 let xt = diff.evolve(&x0, 10.0);
 
 // Discrete steps
-let trajectory = diff.step(&x0, 0.01, 500);
-let energies = diff.energy_trajectory(&x0, 0.01, 500);
+let trajectory = diff.step(&x0, 0.01, 500).unwrap();
+let energies = diff.energy_trajectory(&x0, 0.01, 500).unwrap();
 
 // Convergence check
-let (xf, converged) = diff.converge_to_harmonic(&x0, 0.01, 5000, 1e-3);
+let (xf, converged) = diff.converge_to_harmonic(&x0, 0.01, 5000, 1e-3).unwrap();
 println!("Converged: {}", converged);
 ```
 
 ### Connection Laplacian
 
 ```rust
+use lau_sheaf_spectrum::prelude::*;
 use nalgebra::DMatrix;
 
-let g = Graph::cycle(4);
+let g = Graph::cycle(4).unwrap();
 let d = 2;
 let angle = std::f64::consts::PI / 4.0;
 let rotation = DMatrix::from_row_slice(2, 2, &[
@@ -117,7 +129,7 @@ let rotation = DMatrix::from_row_slice(2, 2, &[
 
 // Non-trivial connection: rotation on each edge
 let connections: Vec<DMatrix<f64>> = (0..g.num_edges()).map(|_| rotation.clone()).collect();
-let cl = ConnectionLaplacian::build(&g, d, connections);
+let cl = ConnectionLaplacian::build(&g, d, connections).unwrap();
 
 println!("Spectral gap: {:?}", cl.spectral_gap());
 println!("Kernel dim: {}", cl.kernel_dim());
@@ -126,50 +138,57 @@ println!("Kernel dim: {}", cl.kernel_dim());
 ### Sheaf neural network
 
 ```rust
-let g = Graph::cycle(4);
-let s = Sheaf::constant(&g, 2);
-let sl = SheafLaplacian::build(&s, &g);
+use lau_sheaf_spectrum::prelude::*;
+use lau_sheaf_spectrum::neural::{Activation, SheafConvNet};
+use nalgebra::DMatrix;
+let g = Graph::cycle(4).unwrap();
+let s = Sheaf::constant(&g, 2).unwrap();
+let sl = SheafLaplacian::build(&s, &g).unwrap();
 
 // Single layer: X' = σ((I - tL) X W)
-let layer = SheafNNLayer::new(3, 5, 0.1, Activation::ReLU);
+let layer = SheafNNLayer::new(3, 5, 0.1, Activation::ReLU).unwrap();
 let x = DMatrix::zeros(s.total_vertex_dim(), 3);
-let out = layer.forward(&x, &sl);
+let out = layer.forward(&x, &sl).unwrap();
 
 // Multi-layer network
-let net = SheafConvNet::new(&[3, 8, 4], 0.1, Activation::Tanh);
-let out = net.forward(&x, &sl);
+let net = SheafConvNet::new(&[3, 8, 4], 0.1, Activation::Tanh).unwrap();
+let out = net.forward(&x, &sl).unwrap();
 ```
 
 ### Synchronization and consensus
 
 ```rust
+use lau_sheaf_spectrum::prelude::*;
+use nalgebra::DVector;
 use lau_sheaf_spectrum::synchronization::{synchronization_gap, is_synchronizable, ConsensusProblem};
 
-let g = Graph::complete(4);
-let s = Sheaf::constant(&g, 1);
+let g = Graph::complete(4).unwrap();
+let s = Sheaf::constant(&g, 1).unwrap();
 
-let gap = synchronization_gap(&s, &g);
-let syncable = is_synchronizable(&s, &g);
+let gap = synchronization_gap(&s, &g).unwrap();
+let syncable = is_synchronizable(&s, &g).unwrap();
 
 // Multi-agent consensus
-let cp = ConsensusProblem::standard(g, 2);
+let cp = ConsensusProblem::standard(Graph::complete(3).unwrap(), 2).unwrap();
 let x0 = DVector::from_vec(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
-let consensus = cp.solve(&x0);
-let disagreement = cp.disagreement(&x0);
+let consensus = cp.solve(&x0).unwrap();
+let disagreement = cp.disagreement(&x0).unwrap();
 ```
 
 ### Persistent sheaf cohomology
 
 ```rust
-let g = Graph::path(4);
-let s = Sheaf::constant(&g, 1);
+use lau_sheaf_spectrum::prelude::*;
+use nalgebra::DVector;
+let g = Graph::path(4).unwrap();
+let s = Sheaf::constant(&g, 1).unwrap();
 let ps = PersistentSheaf::new(g, s);
 
-// Union-Find based (fast)
-let barcode = ps.compute_persistent_h0();
+// H0 bars
+let barcode = ps.compute_persistent_h0().unwrap();
 
-// Exact Laplacian-based (accurate)
-let exact_barcode = ps.compute_persistent_h0_exact();
+// H1 bars
+let h1 = ps.compute_h1_bars().unwrap();
 
 let (b0, b1) = barcode.betti_at(0.0);
 println!("Betti-0 at t=0: {}", b0);
@@ -185,7 +204,7 @@ println!("Betti-0 at t=0: {}", b0);
 | `Graph::complete(n)` | Complete graph K_n |
 | `Graph::path(n)` | Path graph P_n |
 | `Graph::cycle(n)` | Cycle graph C_n |
-| `Graph::laplacian()` | Standard graph Laplacian L = D − A |
+| `Graph::laplacian()` | Unweighted graph Laplacian L = D − A |
 | `Graph::incidence_matrix()` | Oriented incidence matrix B |
 
 ### Sheaf (`sheaf`)
@@ -204,7 +223,7 @@ println!("Betti-0 at t=0: {}", b0);
 | `SheafLaplacian` | L = DᵀD with eigendecomposition |
 | `.kernel_dim()` | dim ker(L) = dim H⁰ |
 | `.spectral_gap()` | Smallest nonzero eigenvalue |
-| `.fiedler_value()` | Second smallest eigenvalue |
+| `.fiedler_value()` | The same as `spectral_gap()`: the smallest non-zero eigenvalue |
 | `.trace()` | Sum of eigenvalues |
 
 ### Hodge Decomposition (`hodge`)
@@ -250,7 +269,7 @@ println!("Betti-0 at t=0: {}", b0);
 | Function/Type | Description |
 |---|---|
 | `synchronization_gap(sheaf, graph)` | Spectral gap of sheaf Laplacian |
-| `is_synchronizable(sheaf, graph)` | ker(L) = 0? |
+| `is_synchronizable(sheaf, graph)` | Is there a global section other than zero? |
 | `ConsensusProblem` | Multi-agent consensus via harmonic projection |
 
 ### Persistent Sheaf Cohomology (`persistent`)
@@ -260,8 +279,9 @@ println!("Betti-0 at t=0: {}", b0);
 | `PersistentSheaf` | Filtration → barcode |
 | `Bar` | Single bar: birth, death, dimension |
 | `Barcode` | Collection of bars with betti_at(t) |
-| `.compute_persistent_h0()` | Fast union-find based |
-| `.compute_persistent_h0_exact()` | Exact Laplacian recomputation |
+| `.compute_persistent_h0()` | H0 bars, from the kernel after each edge |
+| `.compute_persistent_h0_exact()` | The same |
+| `.compute_h1_bars()` | H1 bars (none dies on a graph) |
 
 ## How It Works
 
@@ -274,7 +294,7 @@ Given a graph G = (V, E) and a sheaf F:
 
 The **coboundary operator** D is a matrix of size (Σ d_e) × (Σ d_v). For edge e = (u, v):
 
-```
+```text
 D_e = [−F_{u→e} | F_{v→e}]
 ```
 
@@ -288,17 +308,17 @@ L is positive semi-definite, symmetric, and its kernel dimension equals dim H⁰
 
 The space of 0-cochains splits:
 
-```
+```text
 C⁰(F) = ker(L) ⊕ im(Dᵀ)
 ```
 
-ker(L) = harmonic sections ≅ H⁰(F). This is computed by separating eigenvectors by eigenvalue threshold (ε = 10⁻⁸).
+ker(L) = harmonic sections ≅ H⁰(F). This is computed by separating eigenvectors by a threshold of 10⁻¹⁰ times the largest eigenvalue.
 
 ### 4. Diffusion
 
 The heat equation dx/dt = −Lx has solution x(t) = exp(−tL) x₀. Using eigendecomposition:
 
-```
+```text
 x(t) = Σ_k exp(−λ_k t) ⟨v_k, x₀⟩ v_k
 ```
 
@@ -308,7 +328,7 @@ As t → ∞, only the harmonic components (λ_k = 0) survive, projecting x₀ o
 
 For a vector bundle with connection (transition) maps ρ_{uv} on each edge:
 
-```
+```text
 L_conn = block matrix:
   (u,u): deg(u) · I
   (u,v): −ρ_{vu}
@@ -320,7 +340,7 @@ The trivial connection (ρ = I) recovers the sheaf Laplacian for the constant sh
 
 Each layer computes:
 
-```
+```text
 X' = σ((I − tL) X W)
 ```
 
@@ -328,7 +348,7 @@ where t is the diffusion time, L is the sheaf Laplacian, W is a learnable weight
 
 ### 7. Synchronization
 
-A sheaf **supports synchronization** if H⁰(F) = 0 (only the zero section is harmonic). The spectral gap measures *how quickly* agents can synchronize. Consensus is computed by projecting initial states onto the harmonic subspace.
+A sheaf **supports synchronization** if H⁰(F) ≠ 0 (some assignment other than zero agrees on every edge). The spectral gap measures *how quickly* agents can synchronize. Consensus is computed by projecting initial states onto the harmonic subspace.
 
 ### 8. Persistent Cohomology
 
@@ -336,7 +356,7 @@ Edges are added in order of increasing weight. At each step, the sheaf Laplacian
 - If H⁰ drops by d, d bars die at this weight
 - Remaining bars are infinite
 
-The **exact** method rebuilds the full Laplacian at each step; the **union-find** method tracks connected components (correct for constant sheaves).
+The Laplacian is rebuilt at each step. Equations of a new edge that do not shrink H⁰ start H¹ bars. Weights must be finite and not negative.
 
 ## The Math
 
@@ -353,7 +373,7 @@ A **global section** s assigns a vector s(v) ∈ F(v) to each vertex such that F
 
 The **coboundary operator** D: C⁰(F) → C¹(F) maps 0-cochains (vertex assignments) to 1-cochains (edge assignments):
 
-```
+```text
 (Ds)(e) = F_{v→e}(s(v)) − F_{u→e}(s(u))
 ```
 
@@ -361,7 +381,7 @@ A section s is global iff Ds = 0 (closed 0-cochain).
 
 ### Cohomology
 
-```
+```text
 H⁰(F) = ker(D)           (global sections)
 H¹(F) = ker(D*)/im(D)    (obstructions)
 ```
@@ -377,27 +397,13 @@ For connected graphs with constant sheaf of dimension d:
 
 ### Connection Laplacian
 
-For SO(d)-valued connections (rotations), the connection Laplacian's kernel consists of **flat sections**: assignments where s(v) = ρ_{vu} s(u) for all edges. If no flat sections exist (other than zero), the graph **synchronizes**.
+For SO(d)-valued connections (rotations), the connection Laplacian's kernel consists of **flat sections**: assignments where s(v) = ρ_{vu} s(u) for all edges. If only the zero section is flat, the connection is frustrated and the graph does not **synchronize**.
 
-## Test Suite
+## Errors and limits
 
-**54 tests** covering:
+Building graphs, sheaves, Laplacians, diffusion and layers returns `Result`. Matrices are dense, so total stalk dimension is at most `MAX_DIM` (4096) and a graph has at most `MAX_VERTICES` (100,000) vertices. Connection matrices must be orthogonal. A vector of the wrong length given to `evolve` or a projection gives NaN.
 
-- Graph operations (5 tests): construction, Laplacian, connectivity, incidence matrix
-- Sheaf construction (3 tests): dimensions, coboundary, zero sections
-- Sheaf Laplacian (8 tests): PSD property, kernel dim, spectral gap, symmetry, trace
-- Hodge decomposition (6 tests): Betti numbers, direct sum, orthogonality, harmonicity
-- Sheaf diffusion (7 tests): convergence to constants, energy decrease, multi-dimensional
-- Connection Laplacian (5 tests): trivial connection, PSD, kernel, symmetry, rotations
-- Sheaf neural networks (5 tests): activation functions, output shapes, serialization
-- Synchronization (7 tests): gaps, feasibility, consensus, disagreement
-- Persistent cohomology (8 tests): barcodes, betti numbers, exact computation, serialization
-
-Run with:
-
-```bash
-cargo test
-```
+Run the tests with `cargo test`.
 
 ## License
 

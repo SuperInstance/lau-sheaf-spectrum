@@ -12,6 +12,7 @@
 //! - **Sheaf Neural Networks**: Diffusion-based graph learning
 //! - **Persistent Sheaf Cohomology**: Filtration → barcode
 
+mod error;
 pub mod graph;
 pub mod sheaf;
 pub mod laplacian;
@@ -22,6 +23,7 @@ pub mod neural;
 pub mod synchronization;
 pub mod persistent;
 
+pub use error::{SheafError, MAX_DIM, MAX_VERTICES};
 pub use graph::*;
 pub use sheaf::*;
 pub use laplacian::*;

@@ -3,6 +3,7 @@
 use nalgebra::DMatrix;
 use serde::{Deserialize, Serialize};
 
+use crate::error::{require, SheafError, MAX_DIM};
 use crate::graph::Graph;
 
 /// A sheaf on a graph where each vertex and edge gets a vector space,
@@ -25,51 +26,87 @@ pub struct Sheaf {
 impl Sheaf {
     /// Create a constant sheaf: every vertex has dimension `d`, every edge has dimension `d`,
     /// and every restriction map is the identity.
-    pub fn constant(graph: &Graph, d: usize) -> Self {
-        let n = graph.n;
+    pub fn constant(graph: &Graph, d: usize) -> Result<Self, SheafError> {
         let m = graph.num_edges();
-        let vertex_dims = vec![d; n];
-        let edge_dims = vec![d; m];
-        let restriction_maps = graph
-            .edges
-            .iter()
-            .map(|_| {
-                let id = DMatrix::identity(d, d);
-                (id.clone(), id)
-            })
-            .collect();
-        Sheaf {
-            vertex_dims,
-            edge_dims,
-            restriction_maps,
-        }
+        require(
+            d <= MAX_DIM && graph.n.saturating_mul(d) <= MAX_DIM && m.saturating_mul(d) <= MAX_DIM,
+            "total stalk dimension is over MAX_DIM",
+        )?;
+        let id = DMatrix::identity(d, d);
+        Ok(Sheaf {
+            vertex_dims: vec![d; graph.n],
+            edge_dims: vec![d; m],
+            restriction_maps: vec![(id.clone(), id); m],
+        })
     }
 
     /// Create a sheaf with custom restriction maps from a flat list of entries.
     /// Each restriction map is d_e × d_v, provided row-major.
+    /// For each edge of `graph`: (tail map, head map), each row-major with
+    /// `edge dim` rows and `endpoint dim` columns.
     pub fn from_raw(
+        graph: &Graph,
         vertex_dims: Vec<usize>,
         edge_dims: Vec<usize>,
-        // For each edge: (tail_map_data, head_map_data), each row-major
         maps_data: Vec<(Vec<f64>, Vec<f64>)>,
-    ) -> Self {
-        let restriction_maps: Vec<(DMatrix<f64>, DMatrix<f64>)> = maps_data
-            .into_iter()
-            .enumerate()
-            .map(|(ei, (tail_data, head_data))| {
-                let de = edge_dims[ei];
-                let tail_v = vertex_dims[0]; // simplified: assume uniform
-                let head_v = vertex_dims[0];
-                let tail_map = DMatrix::from_row_slice(de, tail_v, &tail_data);
-                let head_map = DMatrix::from_row_slice(de, head_v, &head_data);
-                (tail_map, head_map)
-            })
-            .collect();
-        Sheaf {
+    ) -> Result<Self, SheafError> {
+        let m = graph.num_edges();
+        require(
+            vertex_dims.len() == graph.n && edge_dims.len() == m && maps_data.len() == m,
+            "one dimension per vertex, and one dimension and map pair per edge",
+        )?;
+        check_total(&vertex_dims)?;
+        check_total(&edge_dims)?;
+        let mut restriction_maps = Vec::with_capacity(m);
+        for (ei, (tail, head)) in maps_data.into_iter().enumerate() {
+            let (u, v) = graph.edges[ei];
+            require(u < graph.n && v < graph.n, "edge outside the graph")?;
+            let (de, du, dv) = (edge_dims[ei], vertex_dims[u], vertex_dims[v]);
+            require(
+                tail.len() == de * du && head.len() == de * dv,
+                "a restriction map has the wrong number of entries",
+            )?;
+            require(
+                tail.iter().chain(&head).all(|x| x.is_finite()),
+                "a restriction map is not finite",
+            )?;
+            restriction_maps.push((
+                DMatrix::from_row_slice(de, du, &tail),
+                DMatrix::from_row_slice(de, dv, &head),
+            ));
+        }
+        Ok(Sheaf {
             vertex_dims,
             edge_dims,
             restriction_maps,
+        })
+    }
+
+    /// Does this sheaf fit this graph?
+    pub fn check(&self, graph: &Graph) -> Result<(), SheafError> {
+        let m = graph.num_edges();
+        require(
+            self.vertex_dims.len() == graph.n
+                && self.edge_dims.len() == m
+                && self.restriction_maps.len() == m,
+            "the sheaf does not fit the graph",
+        )?;
+        check_total(&self.vertex_dims)?;
+        check_total(&self.edge_dims)?;
+        for (ei, &(u, v)) in graph.edges.iter().enumerate() {
+            require(u < graph.n && v < graph.n, "edge outside the graph")?;
+            let (tail, head) = &self.restriction_maps[ei];
+            let de = self.edge_dims[ei];
+            require(
+                tail.shape() == (de, self.vertex_dims[u]) && head.shape() == (de, self.vertex_dims[v]),
+                "a restriction map has the wrong shape",
+            )?;
+            require(
+                tail.iter().chain(head.iter()).all(|x| x.is_finite()),
+                "a restriction map is not finite",
+            )?;
         }
+        Ok(())
     }
 
     /// Total dimension of the vertex space (sum of all vertex stalk dims).
@@ -85,7 +122,8 @@ impl Sheaf {
     /// Build the coboundary operator D (total_edge_dim × total_vertex_dim).
     /// For edge e = (u, v): the block row has -F_{u→e} in column u and F_{v→e} in column v.
     /// (Orientation: tail gets negative sign.)
-    pub fn coboundary(&self, graph: &Graph) -> DMatrix<f64> {
+    pub fn coboundary(&self, graph: &Graph) -> Result<DMatrix<f64>, SheafError> {
+        self.check(graph)?;
         let total_v = self.total_vertex_dim();
         let total_e = self.total_edge_dim();
         let mut d = DMatrix::zeros(total_e, total_v);
@@ -122,7 +160,8 @@ impl Sheaf {
             }
             e_row += de;
         }
-        d
+
+        Ok(d)
     }
 }
 
@@ -145,11 +184,20 @@ impl VectorSheaf {
     }
 
     /// Get the section at vertex v.
-    pub fn vertex_section(&self, v: usize) -> Vec<f64> {
+    pub fn vertex_section(&self, v: usize) -> Option<Vec<f64>> {
+        let d = *self.sheaf.vertex_dims.get(v)?;
         let offset: usize = self.sheaf.vertex_dims[..v].iter().sum();
-        let d = self.sheaf.vertex_dims[v];
-        self.vertex_values[offset..offset + d].to_vec()
+        let end = offset.checked_add(d)?;
+        self.vertex_values.get(offset..end).map(<[f64]>::to_vec)
     }
+}
+
+fn check_total(dims: &[usize]) -> Result<(), SheafError> {
+    let total = dims.iter().try_fold(0usize, |a, &d| a.checked_add(d));
+    require(
+        total.is_some_and(|t| t <= MAX_DIM),
+        "total stalk dimension is over MAX_DIM",
+    )
 }
 
 #[cfg(test)]
@@ -158,8 +206,8 @@ mod tests {
 
     #[test]
     fn test_constant_sheaf_dims() {
-        let g = crate::graph::Graph::path(3);
-        let s = Sheaf::constant(&g, 2);
+        let g = crate::graph::Graph::path(3).unwrap();
+        let s = Sheaf::constant(&g, 2).unwrap();
         assert_eq!(s.vertex_dims, vec![2, 2, 2]);
         assert_eq!(s.edge_dims, vec![2, 2]);
         assert_eq!(s.total_vertex_dim(), 6);
@@ -170,9 +218,9 @@ mod tests {
     fn test_coboundary_constant_sheaf() {
         // Path graph 0-1-2 with constant sheaf d=1.
         // D should be the oriented incidence matrix.
-        let g = crate::graph::Graph::path(3);
-        let s = Sheaf::constant(&g, 1);
-        let d = s.coboundary(&g);
+        let g = crate::graph::Graph::path(3).unwrap();
+        let s = Sheaf::constant(&g, 1).unwrap();
+        let d = s.coboundary(&g).unwrap();
         // Edge (0,1): row 0 → [-1, +1, 0]
         // Edge (1,2): row 1 → [0, -1, +1]
         assert_relative_eq!(d[(0, 0)], -1.0);
@@ -185,8 +233,8 @@ mod tests {
 
     #[test]
     fn test_zero_section() {
-        let g = crate::graph::Graph::complete(3);
-        let s = Sheaf::constant(&g, 3);
+        let g = crate::graph::Graph::complete(3).unwrap();
+        let s = Sheaf::constant(&g, 3).unwrap();
         let v = VectorSheaf::zero(&s);
         assert_eq!(v.vertex_values.len(), 9);
         assert!(v.vertex_values.iter().all(|&x| x == 0.0));

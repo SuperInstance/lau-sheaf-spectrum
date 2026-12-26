@@ -7,6 +7,7 @@
 
 use nalgebra::DMatrix;
 
+use crate::error::{require, SheafError};
 use crate::laplacian::SheafLaplacian;
 
 /// Activation functions.
@@ -54,8 +55,16 @@ pub struct SheafNNLayer {
 
 impl SheafNNLayer {
     /// Create a new sheaf NN layer with random weights.
-    pub fn new(d_in: usize, d_out: usize, t: f64, activation: Activation) -> Self {
-        // Simple Xavier-ish init
+    pub fn new(
+        d_in: usize,
+        d_out: usize,
+        t: f64,
+        activation: Activation,
+    ) -> Result<Self, SheafError> {
+        require(
+            d_in >= 1 && d_out >= 1 && d_in.saturating_mul(d_out) <= 1_000_000,
+            "layer sizes must be at least 1, with at most a million weights",
+        )?;
         let scale = (2.0 / (d_in + d_out) as f64).sqrt();
         let mut rng = simple_rng::SimpleRng::new(42);
         let weights = (0..d_in)
@@ -65,14 +74,12 @@ impl SheafNNLayer {
                     .collect()
             })
             .collect();
-        SheafNNLayer {
+        Ok(SheafNNLayer {
             t,
             weights,
             activation,
-        }
+        })
     }
-
-    /// Create with specific weights.
     pub fn with_weights(t: f64, weights: Vec<Vec<f64>>, activation: Activation) -> Self {
         SheafNNLayer {
             t,
@@ -81,23 +88,35 @@ impl SheafNNLayer {
         }
     }
 
-    fn weight_matrix(&self) -> DMatrix<f64> {
+    fn weight_matrix(&self) -> Result<DMatrix<f64>, SheafError> {
         let d_in = self.weights.len();
-        let d_out = self.weights[0].len();
+        let d_out = self.weights.first().map_or(0, Vec::len);
+        require(
+            d_out > 0 && self.weights.iter().all(|row| row.len() == d_out),
+            "the weights are not a matrix",
+        )?;
         let flat: Vec<f64> = self.weights.iter().flat_map(|row| row.clone()).collect();
-        DMatrix::from_row_slice(d_in, d_out, &flat)
+        Ok(DMatrix::from_row_slice(d_in, d_out, &flat))
     }
 
     /// Forward pass: X' = σ((I - tL) X W)
     /// X is (total_vertex_dim × d_in), returns (total_vertex_dim × d_out).
-    pub fn forward(&self, x: &DMatrix<f64>, laplacian: &SheafLaplacian) -> DMatrix<f64> {
+    pub fn forward(
+        &self,
+        x: &DMatrix<f64>,
+        laplacian: &SheafLaplacian,
+    ) -> Result<DMatrix<f64>, SheafError> {
         let n = laplacian.l.nrows();
         let identity = DMatrix::identity(n, n);
         let diff_op = &identity - self.t * &laplacian.l;
-        let w = self.weight_matrix();
+        let w = self.weight_matrix()?;
+        require(
+            x.nrows() == n && x.ncols() == w.nrows(),
+            "the input does not fit the Laplacian and weights",
+        )?;
         let diffused = &diff_op * x;
         let result = diffused * w;
-        self.activation.apply_matrix(&result)
+        Ok(self.activation.apply_matrix(&result))
     }
 }
 
@@ -109,21 +128,30 @@ pub struct SheafConvNet {
 
 impl SheafConvNet {
     /// Create a multi-layer sheaf conv net.
-    pub fn new(layer_sizes: &[usize], t: f64, activation: Activation) -> Self {
-        let layers: Vec<SheafNNLayer> = layer_sizes
+    pub fn new(
+        layer_sizes: &[usize],
+        t: f64,
+        activation: Activation,
+    ) -> Result<Self, SheafError> {
+        require(layer_sizes.len() <= 1000, "too many layers")?;
+        let layers = layer_sizes
             .windows(2)
             .map(|w| SheafNNLayer::new(w[0], w[1], t, activation.clone()))
-            .collect();
-        SheafConvNet { layers }
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(SheafConvNet { layers })
     }
 
     /// Forward pass through all layers.
-    pub fn forward(&self, x: &DMatrix<f64>, laplacian: &SheafLaplacian) -> DMatrix<f64> {
+    pub fn forward(
+        &self,
+        x: &DMatrix<f64>,
+        laplacian: &SheafLaplacian,
+    ) -> Result<DMatrix<f64>, SheafError> {
         let mut current = x.clone();
         for layer in &self.layers {
-            current = layer.forward(&current, laplacian);
+            current = layer.forward(&current, laplacian)?;
         }
-        current
+        Ok(current)
     }
 }
 
@@ -167,21 +195,21 @@ mod tests {
 
     #[test]
     fn test_single_layer_output_shape() {
-        let g = Graph::path(3);
-        let s = Sheaf::constant(&g, 2);
-        let sl = SheafLaplacian::build(&s, &g);
-        let layer = SheafNNLayer::new(3, 5, 0.1, Activation::ReLU);
+        let g = Graph::path(3).unwrap();
+        let s = Sheaf::constant(&g, 2).unwrap();
+        let sl = SheafLaplacian::build(&s, &g).unwrap();
+        let layer = SheafNNLayer::new(3, 5, 0.1, Activation::ReLU).unwrap();
         let x = DMatrix::zeros(6, 3); // total_vertex_dim=6, d_in=3
-        let out = layer.forward(&x, &sl);
+        let out = layer.forward(&x, &sl).unwrap();
         assert_eq!(out.nrows(), 6);
         assert_eq!(out.ncols(), 5);
     }
 
     #[test]
     fn test_relu_zeros_negative() {
-        let g = crate::Graph::path(3);
-        let s = crate::Sheaf::constant(&g, 1);
-        let sl = SheafLaplacian::build(&s, &g);
+        let g = crate::Graph::path(3).unwrap();
+        let s = crate::Sheaf::constant(&g, 1).unwrap();
+        let sl = SheafLaplacian::build(&s, &g).unwrap();
         // t=0: diff_op = I, so output = X W. X is 3×1, W is 1×1.
         let layer = SheafNNLayer::with_weights(
             0.0,
@@ -189,7 +217,7 @@ mod tests {
             Activation::ReLU,
         );
         let x = DMatrix::from_row_slice(3, 1, &[1.0, -1.0, 0.5]);
-        let out = layer.forward(&x, &sl);
+        let out = layer.forward(&x, &sl).unwrap();
         // output = I * X * (-2) = [-2, 2, -1] → ReLU → [0, 2, 0]
         assert_relative_eq!(out[(0, 0)], 0.0, epsilon = 1e-8);
         assert_relative_eq!(out[(1, 0)], 2.0, epsilon = 1e-8);
@@ -198,12 +226,12 @@ mod tests {
 
     #[test]
     fn test_multi_layer_forward() {
-        let g = Graph::cycle(4);
-        let s = Sheaf::constant(&g, 1);
-        let sl = SheafLaplacian::build(&s, &g);
-        let net = SheafConvNet::new(&[2, 4, 3], 0.1, Activation::Tanh);
+        let g = Graph::cycle(4).unwrap();
+        let s = Sheaf::constant(&g, 1).unwrap();
+        let sl = SheafLaplacian::build(&s, &g).unwrap();
+        let net = SheafConvNet::new(&[2, 4, 3], 0.1, Activation::Tanh).unwrap();
         let x = DMatrix::zeros(4, 2);
-        let out = net.forward(&x, &sl);
+        let out = net.forward(&x, &sl).unwrap();
         assert_eq!(out.nrows(), 4);
         assert_eq!(out.ncols(), 3);
     }
@@ -211,20 +239,20 @@ mod tests {
     #[test]
     fn test_identity_activation_no_diffusion() {
         // With t=0 and identity activation, output = X W
-        let g = Graph::path(2);
-        let s = Sheaf::constant(&g, 1);
-        let sl = SheafLaplacian::build(&s, &g);
+        let g = Graph::path(2).unwrap();
+        let s = Sheaf::constant(&g, 1).unwrap();
+        let sl = SheafLaplacian::build(&s, &g).unwrap();
         let w = vec![vec![2.0, 0.0], vec![0.0, 3.0]];
         let layer = SheafNNLayer::with_weights(0.0, w, Activation::Identity);
         let x = DMatrix::from_row_slice(2, 2, &[1.0, 0.0, 0.0, 1.0]);
-        let out = layer.forward(&x, &sl);
+        let out = layer.forward(&x, &sl).unwrap();
         assert_relative_eq!(out[(0, 0)], 2.0, epsilon = 1e-8);
         assert_relative_eq!(out[(1, 1)], 3.0, epsilon = 1e-8);
     }
 
     #[test]
     fn test_layer_serialization() {
-        let layer = SheafNNLayer::new(3, 2, 0.5, Activation::Tanh);
+        let layer = SheafNNLayer::new(3, 2, 0.5, Activation::Tanh).unwrap();
         let json = serde_json::to_string(&layer).unwrap();
         let deserialized: SheafNNLayer = serde_json::from_str(&json).unwrap();
         assert_eq!(deserialized.weights.len(), 3);
