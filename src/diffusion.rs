@@ -6,8 +6,8 @@ use nalgebra::{DMatrix, DVector};
 
 use crate::error::{require, SheafError};
 use crate::graph::Graph;
-use crate::sheaf::Sheaf;
 use crate::laplacian::SheafLaplacian;
+use crate::sheaf::Sheaf;
 
 /// Sheaf diffusion simulator.
 pub struct SheafDiffusion {
@@ -46,9 +46,17 @@ impl SheafDiffusion {
 
     /// Run discrete diffusion steps: x_{k+1} = (I - dt*L) x_k.
     /// Returns all intermediate states.
-    pub fn step(&self, x0: &DVector<f64>, dt: f64, steps: usize) -> Result<Vec<DVector<f64>>, SheafError> {
+    pub fn step(
+        &self,
+        x0: &DVector<f64>,
+        dt: f64,
+        steps: usize,
+    ) -> Result<Vec<DVector<f64>>, SheafError> {
         let n = x0.len();
-        require(n == self.laplacian.l.nrows(), "the vector has the wrong length")?;
+        require(
+            n == self.laplacian.l.nrows(),
+            "the vector has the wrong length",
+        )?;
         require(dt.is_finite(), "dt must be finite")?;
         require(
             steps <= 1_000_000 && steps.saturating_mul(n.max(1)) <= 10_000_000,
@@ -83,7 +91,12 @@ impl SheafDiffusion {
     }
 
     /// Compute the energy E(x) = x^T L x at each step.
-    pub fn energy_trajectory(&self, x0: &DVector<f64>, dt: f64, steps: usize) -> Result<Vec<f64>, SheafError> {
+    pub fn energy_trajectory(
+        &self,
+        x0: &DVector<f64>,
+        dt: f64,
+        steps: usize,
+    ) -> Result<Vec<f64>, SheafError> {
         let traj = self.step(x0, dt, steps)?;
         Ok(traj
             .iter()

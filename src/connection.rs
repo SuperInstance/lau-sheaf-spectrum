@@ -46,7 +46,9 @@ impl ConnectionLaplacian {
         for c in &connections {
             require(c.shape() == (d, d), "a connection is not d x d")?;
             require(
-                (c.transpose() * c - DMatrix::identity(d, d)).iter().all(|x| x.abs() < 1e-8),
+                (c.transpose() * c - DMatrix::identity(d, d))
+                    .iter()
+                    .all(|x| x.abs() < 1e-8),
                 "a connection is not orthogonal",
             )?;
         }
@@ -97,7 +99,10 @@ impl ConnectionLaplacian {
 
     /// Trivial connection (identity maps).
     pub fn trivial(graph: &Graph, d: usize) -> Result<Self, SheafError> {
-        require(d <= MAX_DIM && graph.n.saturating_mul(d) <= MAX_DIM, "total dimension is over MAX_DIM")?;
+        require(
+            d <= MAX_DIM && graph.n.saturating_mul(d) <= MAX_DIM,
+            "total dimension is over MAX_DIM",
+        )?;
         let connections: Vec<DMatrix<f64>> = (0..graph.num_edges())
             .map(|_| DMatrix::identity(d, d))
             .collect();
@@ -106,7 +111,10 @@ impl ConnectionLaplacian {
 
     /// Spectral gap (smallest nonzero eigenvalue).
     pub fn spectral_gap(&self) -> Option<f64> {
-        self.eigenvalues.iter().find(|&&ev| ev > zero_tol(&self.eigenvalues)).copied()
+        self.eigenvalues
+            .iter()
+            .find(|&&ev| ev > zero_tol(&self.eigenvalues))
+            .copied()
     }
 
     /// Kernel dimension.
@@ -175,11 +183,8 @@ mod tests {
         let g = Graph::cycle(4).unwrap();
         let d = 2;
         let angle = std::f64::consts::PI / 4.0;
-        let rot = DMatrix::from_row_slice(
-            2,
-            2,
-            &[angle.cos(), -angle.sin(), angle.sin(), angle.cos()],
-        );
+        let rot =
+            DMatrix::from_row_slice(2, 2, &[angle.cos(), -angle.sin(), angle.sin(), angle.cos()]);
         let connections: Vec<DMatrix<f64>> = (0..g.num_edges()).map(|_| rot.clone()).collect();
         let cl = ConnectionLaplacian::build(&g, d, connections).unwrap();
         // Should still be PSD

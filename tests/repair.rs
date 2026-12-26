@@ -48,12 +48,6 @@ fn a_weighted_graph_saves_and_loads() {
 #[test]
 fn stalks_of_different_sizes() {
     let g = Graph::path(2).unwrap();
-    let s = Sheaf::from_raw(
-        &g,
-        vec![1, 2],
-        vec![1],
-        vec![(vec![1.0], vec![1.0, 1.0])],
-    )
-    .unwrap();
+    let s = Sheaf::from_raw(&g, vec![1, 2], vec![1], vec![(vec![1.0], vec![1.0, 1.0])]).unwrap();
     assert_eq!(SheafLaplacian::build(&s, &g).unwrap().kernel_dim(), 2);
 }

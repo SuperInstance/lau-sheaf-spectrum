@@ -98,7 +98,8 @@ impl Sheaf {
             let (tail, head) = &self.restriction_maps[ei];
             let de = self.edge_dims[ei];
             require(
-                tail.shape() == (de, self.vertex_dims[u]) && head.shape() == (de, self.vertex_dims[v]),
+                tail.shape() == (de, self.vertex_dims[u])
+                    && head.shape() == (de, self.vertex_dims[v]),
                 "a restriction map has the wrong shape",
             )?;
             require(

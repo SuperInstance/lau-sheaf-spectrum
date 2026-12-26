@@ -8,8 +8,8 @@ use nalgebra::DVector;
 
 use crate::error::{require, SheafError};
 use crate::graph::Graph;
-use crate::sheaf::Sheaf;
 use crate::laplacian::SheafLaplacian;
+use crate::sheaf::Sheaf;
 
 /// Compute the synchronization gap of a sheaf on a graph.
 /// Returns the spectral gap, or None if the sheaf has no nonzero eigenvalue.
@@ -76,7 +76,11 @@ impl ConsensusProblem {
     /// Check if agents have reached consensus (all states approximately equal).
     pub fn is_consensus(states: &DVector<f64>, d: usize, tol: f64) -> bool {
         // Nothing, or a length that is not a whole number of states, is no consensus.
-        if d == 0 || states.is_empty() || !states.len().is_multiple_of(d) || states.iter().any(|x| !x.is_finite()) {
+        if d == 0
+            || states.is_empty()
+            || !states.len().is_multiple_of(d)
+            || states.iter().any(|x| !x.is_finite())
+        {
             return false;
         }
         let n = states.len() / d;
@@ -95,7 +99,10 @@ impl ConsensusProblem {
     /// Compute disagreement: ||x - x̄||² where x̄ is the mean section.
     pub fn disagreement(&self, states: &DVector<f64>) -> Result<f64, SheafError> {
         let sl = SheafLaplacian::build(&self.sheaf, &self.graph)?;
-        require(states.len() == sl.l.nrows(), "the state vector has the wrong length")?;
+        require(
+            states.len() == sl.l.nrows(),
+            "the state vector has the wrong length",
+        )?;
         let lx = &sl.l * states;
         Ok(states.dot(&lx))
     }

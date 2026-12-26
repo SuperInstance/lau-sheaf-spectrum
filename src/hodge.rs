@@ -5,13 +5,13 @@
 //!
 //! The space ker(L) is the space of harmonic sections, isomorphic to H⁰(𝓕).
 
-use nalgebra::DVector;
 use nalgebra::DMatrix;
+use nalgebra::DVector;
 
 use crate::error::SheafError;
 use crate::graph::Graph;
-use crate::sheaf::Sheaf;
 use crate::laplacian::SheafLaplacian;
+use crate::sheaf::Sheaf;
 
 /// Result of Hodge decomposition.
 pub struct HodgeDecomposition {

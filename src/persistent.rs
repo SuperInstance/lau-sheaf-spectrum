@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{require, SheafError};
 use crate::graph::Graph;
-use crate::sheaf::Sheaf;
 use crate::laplacian::SheafLaplacian;
+use crate::sheaf::Sheaf;
 
 /// A bar in the persistence barcode.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,7 +98,10 @@ impl PersistentSheaf {
             (m as u128) * (total as u128).pow(3) <= 10_000_000_000,
             "the filtration is too large",
         )?;
-        let weight = |e: usize| self.graph.weight(self.graph.edges[e].0, self.graph.edges[e].1);
+        let weight = |e: usize| {
+            self.graph
+                .weight(self.graph.edges[e].0, self.graph.edges[e].1)
+        };
         require(
             (0..m).all(|e| weight(e).is_finite() && weight(e) >= 0.0),
             "weights must be finite and not negative",
@@ -130,9 +133,16 @@ impl PersistentSheaf {
             sub.edge_dims.push(self.sheaf.edge_dims[e]);
             sub.restriction_maps
                 .push(self.sheaf.restriction_maps[e].clone());
-            let next = SheafLaplacian::build(&sub, &subgraph)?.kernel_dim().min(kernel);
+            let next = SheafLaplacian::build(&sub, &subgraph)?
+                .kernel_dim()
+                .min(kernel);
             let killed = kernel - next;
-            for bar in h0.bars.iter_mut().filter(|b| b.death.is_none()).take(killed) {
+            for bar in h0
+                .bars
+                .iter_mut()
+                .filter(|b| b.death.is_none())
+                .take(killed)
+            {
                 bar.death = Some(w);
             }
             // Equations of the new edge that removed nothing are new cycles.

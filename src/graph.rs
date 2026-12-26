@@ -23,7 +23,10 @@ mod triples {
     use serde::{Deserialize, Deserializer, Serializer};
     use std::collections::HashMap;
 
-    pub fn serialize<S: Serializer>(m: &HashMap<(usize, usize), f64>, s: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S: Serializer>(
+        m: &HashMap<(usize, usize), f64>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
         let mut t: Vec<_> = m.iter().map(|(&(u, v), &w)| (u, v, w)).collect();
         t.sort_by_key(|a| (a.0, a.1));
         s.collect_seq(t)

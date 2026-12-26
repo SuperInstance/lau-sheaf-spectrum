@@ -128,11 +128,7 @@ pub struct SheafConvNet {
 
 impl SheafConvNet {
     /// Create a multi-layer sheaf conv net.
-    pub fn new(
-        layer_sizes: &[usize],
-        t: f64,
-        activation: Activation,
-    ) -> Result<Self, SheafError> {
+    pub fn new(layer_sizes: &[usize], t: f64, activation: Activation) -> Result<Self, SheafError> {
         require(layer_sizes.len() <= 1000, "too many layers")?;
         let layers = layer_sizes
             .windows(2)
