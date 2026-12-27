@@ -97,12 +97,7 @@ impl ConnectionLaplacian {
 
     /// Spectral gap (smallest nonzero eigenvalue).
     pub fn spectral_gap(&self) -> Option<f64> {
-        for &ev in &self.eigenvalues {
-            if ev > 1e-8 {
-                return Some(ev);
-            }
-        }
-        None
+        self.eigenvalues.iter().find(|&&ev| ev > 1e-8).copied()
     }
 
     /// Kernel dimension.

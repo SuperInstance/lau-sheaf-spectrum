@@ -59,12 +59,7 @@ impl SheafLaplacian {
 
     /// Spectral gap: smallest nonzero eigenvalue.
     pub fn spectral_gap(&self) -> Option<f64> {
-        for &ev in &self.eigenvalues {
-            if ev > 1e-10 {
-                return Some(ev);
-            }
-        }
-        None
+        self.eigenvalues.iter().find(|&&ev| ev > 1e-10).copied()
     }
 
     /// Dimension of the kernel (= multiplicity of eigenvalue 0).

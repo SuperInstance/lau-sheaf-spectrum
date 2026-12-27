@@ -42,14 +42,20 @@ impl Barcode {
         let b0 = self
             .bars
             .iter()
-            .filter(|b| b.dim == 0 && b.birth <= t && b.death.map_or(true, |d| d > t))
+            .filter(|b| b.dim == 0 && b.birth <= t && b.death.is_none_or(|d| d > t))
             .count();
         let b1 = self
             .bars
             .iter()
-            .filter(|b| b.dim == 1 && b.birth <= t && b.death.map_or(true, |d| d > t))
+            .filter(|b| b.dim == 1 && b.birth <= t && b.death.is_none_or(|d| d > t))
             .count();
         (b0, b1)
+    }
+}
+
+impl Default for Barcode {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
