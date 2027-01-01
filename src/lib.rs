@@ -12,34 +12,36 @@
 //! - **Sheaf Neural Networks**: Diffusion-based graph learning
 //! - **Persistent Sheaf Cohomology**: Filtration → barcode
 
-pub mod graph;
-pub mod sheaf;
-pub mod laplacian;
-pub mod hodge;
-pub mod diffusion;
 pub mod connection;
+pub mod diffusion;
+mod error;
+pub mod graph;
+pub mod hodge;
+pub mod laplacian;
 pub mod neural;
-pub mod synchronization;
 pub mod persistent;
+pub mod sheaf;
+pub mod synchronization;
 
-pub use graph::*;
-pub use sheaf::*;
-pub use laplacian::*;
-pub use hodge::*;
-pub use diffusion::*;
 pub use connection::*;
+pub use diffusion::*;
+pub use error::{SheafError, MAX_DIM, MAX_VERTICES};
+pub use graph::*;
+pub use hodge::*;
+pub use laplacian::*;
 pub use neural::*;
-pub use synchronization::*;
 pub use persistent::*;
+pub use sheaf::*;
+pub use synchronization::*;
 
 pub mod prelude {
-    pub use crate::graph::Graph;
-    pub use crate::sheaf::{Sheaf, VectorSheaf};
-    pub use crate::laplacian::SheafLaplacian;
-    pub use crate::hodge::HodgeDecomposition;
-    pub use crate::diffusion::SheafDiffusion;
     pub use crate::connection::ConnectionLaplacian;
+    pub use crate::diffusion::SheafDiffusion;
+    pub use crate::graph::Graph;
+    pub use crate::hodge::HodgeDecomposition;
+    pub use crate::laplacian::SheafLaplacian;
     pub use crate::neural::SheafNNLayer;
-    pub use crate::synchronization::synchronization_gap;
     pub use crate::persistent::PersistentSheaf;
+    pub use crate::sheaf::{Sheaf, VectorSheaf};
+    pub use crate::synchronization::synchronization_gap;
 }

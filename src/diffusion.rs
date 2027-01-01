@@ -4,9 +4,10 @@
 
 use nalgebra::{DMatrix, DVector};
 
+use crate::error::{require, SheafError};
 use crate::graph::Graph;
-use crate::sheaf::Sheaf;
 use crate::laplacian::SheafLaplacian;
+use crate::sheaf::Sheaf;
 
 /// Sheaf diffusion simulator.
 pub struct SheafDiffusion {
@@ -15,9 +16,9 @@ pub struct SheafDiffusion {
 
 impl SheafDiffusion {
     /// Create a new diffusion from a sheaf on a graph.
-    pub fn new(sheaf: &Sheaf, graph: &Graph) -> Self {
-        let laplacian = SheafLaplacian::build(sheaf, graph);
-        SheafDiffusion { laplacian }
+    pub fn new(sheaf: &Sheaf, graph: &Graph) -> Result<Self, SheafError> {
+        let laplacian = SheafLaplacian::build(sheaf, graph)?;
+        Ok(SheafDiffusion { laplacian })
     }
 
     /// Compute exp(-tL) using eigendecomposition.
@@ -33,15 +34,34 @@ impl SheafDiffusion {
     }
 
     /// Evolve section x by time t: x(t) = exp(-tL) x(0).
+    /// A vector of the wrong length, or a time that is not finite and >= 0,
+    /// gives NaN.
     pub fn evolve(&self, x0: &DVector<f64>, t: f64) -> DVector<f64> {
+        if x0.len() != self.laplacian.l.nrows() || !(t >= 0.0 && t.is_finite()) {
+            return DVector::from_element(x0.len(), f64::NAN);
+        }
         let exp_mat = self.exp_minus_tl(t);
         &exp_mat * x0
     }
 
     /// Run discrete diffusion steps: x_{k+1} = (I - dt*L) x_k.
     /// Returns all intermediate states.
-    pub fn step(&self, x0: &DVector<f64>, dt: f64, steps: usize) -> Vec<DVector<f64>> {
+    pub fn step(
+        &self,
+        x0: &DVector<f64>,
+        dt: f64,
+        steps: usize,
+    ) -> Result<Vec<DVector<f64>>, SheafError> {
         let n = x0.len();
+        require(
+            n == self.laplacian.l.nrows(),
+            "the vector has the wrong length",
+        )?;
+        require(dt.is_finite(), "dt must be finite")?;
+        require(
+            steps <= 1_000_000 && steps.saturating_mul(n.max(1)) <= 10_000_000,
+            "too many steps to keep",
+        )?;
         let i_minus_dt_l = DMatrix::identity(n, n) - dt * &self.laplacian.l;
         let mut trajectory = Vec::with_capacity(steps + 1);
         let mut x = x0.clone();
@@ -50,7 +70,7 @@ impl SheafDiffusion {
             x = &i_minus_dt_l * &x;
             trajectory.push(x.clone());
         }
-        trajectory
+        Ok(trajectory)
     }
 
     /// Check convergence to harmonic section after `steps` discrete steps.
@@ -60,25 +80,31 @@ impl SheafDiffusion {
         dt: f64,
         steps: usize,
         tol: f64,
-    ) -> (DVector<f64>, bool) {
-        let traj = self.step(x0, dt, steps);
-        let final_x = traj.last().unwrap().clone();
+    ) -> Result<(DVector<f64>, bool), SheafError> {
+        let traj = self.step(x0, dt, steps)?;
+        let final_x = traj[traj.len() - 1].clone();
 
         // Check Lx ≈ 0
         let lx = &self.laplacian.l * &final_x;
         let residual = lx.iter().map(|v| v * v).sum::<f64>().sqrt();
-        (final_x, residual < tol)
+        Ok((final_x, residual < tol))
     }
 
     /// Compute the energy E(x) = x^T L x at each step.
-    pub fn energy_trajectory(&self, x0: &DVector<f64>, dt: f64, steps: usize) -> Vec<f64> {
-        let traj = self.step(x0, dt, steps);
-        traj.iter()
+    pub fn energy_trajectory(
+        &self,
+        x0: &DVector<f64>,
+        dt: f64,
+        steps: usize,
+    ) -> Result<Vec<f64>, SheafError> {
+        let traj = self.step(x0, dt, steps)?;
+        Ok(traj
+            .iter()
             .map(|x| {
                 let lx = &self.laplacian.l * x;
                 x.dot(&lx)
             })
-            .collect()
+            .collect())
     }
 
     /// Spectral gap determines convergence rate.
@@ -95,9 +121,9 @@ mod tests {
     #[test]
     fn test_diffusion_converges_to_constant() {
         // Constant sheaf d=1 on path(3): diffusion of any vector → constant.
-        let g = Graph::path(3);
-        let s = Sheaf::constant(&g, 1);
-        let diff = SheafDiffusion::new(&s, &g);
+        let g = Graph::path(3).unwrap();
+        let s = Sheaf::constant(&g, 1).unwrap();
+        let diff = SheafDiffusion::new(&s, &g).unwrap();
 
         let x0 = DVector::from_vec(vec![1.0, 3.0, -2.0]);
         let xt = diff.evolve(&x0, 100.0);
@@ -110,11 +136,11 @@ mod tests {
 
     #[test]
     fn test_diffusion_energy_decreases() {
-        let g = Graph::cycle(5);
-        let s = Sheaf::constant(&g, 1);
-        let diff = SheafDiffusion::new(&s, &g);
+        let g = Graph::cycle(5).unwrap();
+        let s = Sheaf::constant(&g, 1).unwrap();
+        let diff = SheafDiffusion::new(&s, &g).unwrap();
         let x0 = DVector::from_fn(5, |i, _| (i as f64 + 1.0).sin());
-        let energies = diff.energy_trajectory(&x0, 0.05, 200);
+        let energies = diff.energy_trajectory(&x0, 0.05, 200).unwrap();
         for i in 1..energies.len() {
             assert!(
                 energies[i] <= energies[i - 1] + 1e-8,
@@ -128,11 +154,11 @@ mod tests {
 
     #[test]
     fn test_discrete_convergence() {
-        let g = Graph::complete(4);
-        let s = Sheaf::constant(&g, 1);
-        let diff = SheafDiffusion::new(&s, &g);
+        let g = Graph::complete(4).unwrap();
+        let s = Sheaf::constant(&g, 1).unwrap();
+        let diff = SheafDiffusion::new(&s, &g).unwrap();
         let x0 = DVector::from_vec(vec![10.0, -5.0, 3.0, -8.0]);
-        let (xf, converged) = diff.converge_to_harmonic(&x0, 0.01, 5000, 1e-3);
+        let (xf, converged) = diff.converge_to_harmonic(&x0, 0.01, 5000, 1e-3).unwrap();
         assert!(converged, "Diffusion should converge");
         // All entries should be roughly equal
         let mean = x0.sum() / 4.0;
@@ -143,18 +169,18 @@ mod tests {
 
     #[test]
     fn test_convergence_rate_exists() {
-        let g = Graph::path(4);
-        let s = Sheaf::constant(&g, 1);
-        let diff = SheafDiffusion::new(&s, &g);
+        let g = Graph::path(4).unwrap();
+        let s = Sheaf::constant(&g, 1).unwrap();
+        let diff = SheafDiffusion::new(&s, &g).unwrap();
         assert!(diff.convergence_rate().is_some());
         assert!(diff.convergence_rate().unwrap() > 0.0);
     }
 
     #[test]
     fn test_exp_minus_tl_identity_at_zero() {
-        let g = Graph::path(3);
-        let s = Sheaf::constant(&g, 1);
-        let diff = SheafDiffusion::new(&s, &g);
+        let g = Graph::path(3).unwrap();
+        let s = Sheaf::constant(&g, 1).unwrap();
+        let diff = SheafDiffusion::new(&s, &g).unwrap();
         let exp0 = diff.exp_minus_tl(0.0);
         for i in 0..3 {
             for j in 0..3 {
@@ -166,9 +192,9 @@ mod tests {
 
     #[test]
     fn test_preserves_harmonic() {
-        let g = Graph::path(3);
-        let s = Sheaf::constant(&g, 1);
-        let diff = SheafDiffusion::new(&s, &g);
+        let g = Graph::path(3).unwrap();
+        let s = Sheaf::constant(&g, 1).unwrap();
+        let diff = SheafDiffusion::new(&s, &g).unwrap();
         // Harmonic section = constant [c, c, c]
         let x0 = DVector::from_vec(vec![2.0, 2.0, 2.0]);
         let xt = diff.evolve(&x0, 10.0);
@@ -179,9 +205,9 @@ mod tests {
 
     #[test]
     fn test_multidim_diffusion() {
-        let g = Graph::path(3);
-        let s = Sheaf::constant(&g, 2);
-        let diff = SheafDiffusion::new(&s, &g);
+        let g = Graph::path(3).unwrap();
+        let s = Sheaf::constant(&g, 2).unwrap();
+        let diff = SheafDiffusion::new(&s, &g).unwrap();
         let x0 = DVector::from_vec(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
         let xt = diff.evolve(&x0, 50.0);
         // Each dimension should converge independently to its mean

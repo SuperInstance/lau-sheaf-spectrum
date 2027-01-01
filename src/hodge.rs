@@ -5,12 +5,13 @@
 //!
 //! The space ker(L) is the space of harmonic sections, isomorphic to H⁰(𝓕).
 
-use nalgebra::DVector;
 use nalgebra::DMatrix;
+use nalgebra::DVector;
 
+use crate::error::SheafError;
 use crate::graph::Graph;
-use crate::sheaf::Sheaf;
 use crate::laplacian::SheafLaplacian;
+use crate::sheaf::Sheaf;
 
 /// Result of Hodge decomposition.
 pub struct HodgeDecomposition {
@@ -28,9 +29,9 @@ pub struct HodgeDecomposition {
 
 impl HodgeDecomposition {
     /// Compute the Hodge decomposition from the sheaf Laplacian.
-    pub fn compute(sheaf: &Sheaf, graph: &Graph) -> Self {
-        let sl = SheafLaplacian::build(sheaf, graph);
-        Self::from_laplacian(&sl)
+    pub fn compute(sheaf: &Sheaf, graph: &Graph) -> Result<Self, SheafError> {
+        let sl = SheafLaplacian::build(sheaf, graph)?;
+        Ok(Self::from_laplacian(&sl))
     }
 
     /// Compute from an already-built Laplacian.
@@ -41,7 +42,7 @@ impl HodgeDecomposition {
 
         for (i, &ev) in sl.eigenvalues.iter().enumerate() {
             let col = sl.eigenvectors.column(i).into_owned();
-            if ev.abs() < 1e-8 {
+            if ev.abs() <= sl.zero_tol() {
                 harmonic_cols.push(col);
             } else {
                 image_cols.push(col);
@@ -71,7 +72,11 @@ impl HodgeDecomposition {
     }
 
     /// Project a section onto the harmonic subspace.
+    /// A vector of the wrong length gives NaN.
     pub fn project_harmonic(&self, x: &DVector<f64>) -> DVector<f64> {
+        if x.len() != self.eigenvalues.len() {
+            return DVector::from_element(x.len(), f64::NAN);
+        }
         if self.harmonic_dim == 0 {
             return DVector::zeros(x.len());
         }
@@ -80,6 +85,9 @@ impl HodgeDecomposition {
 
     /// Project a section onto the image subspace.
     pub fn project_image(&self, x: &DVector<f64>) -> DVector<f64> {
+        if x.len() != self.eigenvalues.len() {
+            return DVector::from_element(x.len(), f64::NAN);
+        }
         if self.image_dim == 0 {
             return DVector::zeros(x.len());
         }
@@ -94,7 +102,8 @@ impl HodgeDecomposition {
     /// Check if a vector is harmonic (in ker(L)).
     pub fn is_harmonic(&self, x: &DVector<f64>) -> bool {
         let proj = self.project_image(x);
-        proj.iter().all(|&v| v.abs() < 1e-6)
+        let scale = x.amax().max(1.0);
+        x.len() == self.eigenvalues.len() && proj.iter().all(|&v| v.abs() < 1e-6 * scale)
     }
 
     /// Decompose a section into harmonic + image components.
@@ -110,18 +119,18 @@ mod tests {
 
     #[test]
     fn test_hodge_betti_0_constant_sheaf() {
-        let g = Graph::path(4);
-        let s = Sheaf::constant(&g, 2);
-        let hodge = HodgeDecomposition::compute(&s, &g);
+        let g = Graph::path(4).unwrap();
+        let s = Sheaf::constant(&g, 2).unwrap();
+        let hodge = HodgeDecomposition::compute(&s, &g).unwrap();
         // Constant sheaf on connected graph: b₀ = d = 2
         assert_eq!(hodge.betti_0(), 2);
     }
 
     #[test]
     fn test_hodge_direct_sum() {
-        let g = Graph::cycle(4);
-        let s = Sheaf::constant(&g, 1);
-        let hodge = HodgeDecomposition::compute(&s, &g);
+        let g = Graph::cycle(4).unwrap();
+        let s = Sheaf::constant(&g, 1).unwrap();
+        let hodge = HodgeDecomposition::compute(&s, &g).unwrap();
         let n = s.total_vertex_dim();
         let x = DVector::from_fn(n, |i, _| (i as f64 + 1.0).sin());
         let (h, i) = hodge.decompose(&x);
@@ -134,9 +143,9 @@ mod tests {
 
     #[test]
     fn test_orthogonality() {
-        let g = Graph::complete(4);
-        let s = Sheaf::constant(&g, 1);
-        let hodge = HodgeDecomposition::compute(&s, &g);
+        let g = Graph::complete(4).unwrap();
+        let s = Sheaf::constant(&g, 1).unwrap();
+        let hodge = HodgeDecomposition::compute(&s, &g).unwrap();
         let n = s.total_vertex_dim();
         let x = DVector::from_fn(n, |i, _| (i as f64 * 0.7).cos());
         let (h, i) = hodge.decompose(&x);
@@ -147,9 +156,9 @@ mod tests {
 
     #[test]
     fn test_is_harmonic() {
-        let g = Graph::path(3);
-        let s = Sheaf::constant(&g, 1);
-        let hodge = HodgeDecomposition::compute(&s, &g);
+        let g = Graph::path(3).unwrap();
+        let s = Sheaf::constant(&g, 1).unwrap();
+        let hodge = HodgeDecomposition::compute(&s, &g).unwrap();
         // Constant section [1, 1, 1] should be harmonic
         let x = DVector::from_vec(vec![1.0, 1.0, 1.0]);
         assert!(hodge.is_harmonic(&x));
@@ -157,18 +166,18 @@ mod tests {
 
     #[test]
     fn test_harmonic_dim_matches_kernel() {
-        let g = Graph::cycle(5);
-        let s = Sheaf::constant(&g, 3);
-        let sl = SheafLaplacian::build(&s, &g);
+        let g = Graph::cycle(5).unwrap();
+        let s = Sheaf::constant(&g, 3).unwrap();
+        let sl = SheafLaplacian::build(&s, &g).unwrap();
         let hodge = HodgeDecomposition::from_laplacian(&sl);
         assert_eq!(hodge.harmonic_dim, sl.kernel_dim());
     }
 
     #[test]
     fn test_dims_sum_to_total() {
-        let g = Graph::path(5);
-        let s = Sheaf::constant(&g, 2);
-        let hodge = HodgeDecomposition::compute(&s, &g);
+        let g = Graph::path(5).unwrap();
+        let s = Sheaf::constant(&g, 2).unwrap();
+        let hodge = HodgeDecomposition::compute(&s, &g).unwrap();
         assert_eq!(hodge.harmonic_dim + hodge.image_dim, s.total_vertex_dim());
     }
 }

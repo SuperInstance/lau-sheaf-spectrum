@@ -5,9 +5,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::{require, SheafError};
 use crate::graph::Graph;
-use crate::sheaf::Sheaf;
 use crate::laplacian::SheafLaplacian;
+use crate::sheaf::Sheaf;
 
 /// A bar in the persistence barcode.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,6 +22,12 @@ pub struct Bar {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Barcode {
     pub bars: Vec<Bar>,
+}
+
+impl Default for Barcode {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Barcode {
@@ -53,12 +60,6 @@ impl Barcode {
     }
 }
 
-impl Default for Barcode {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// Persistent sheaf cohomology computation.
 pub struct PersistentSheaf {
     /// The full graph.
@@ -73,144 +74,84 @@ impl PersistentSheaf {
         PersistentSheaf { graph, sheaf }
     }
 
-    /// Compute persistent H⁰ barcode using edge-weight filtration.
-    ///
-    /// Edges are added in order of increasing weight. Each time an edge is added,
-    /// we compute the new sheaf Laplacian and check if H⁰ dimension changes.
-    pub fn compute_persistent_h0(&self) -> Barcode {
-        let n = self.graph.n;
-        let m = self.graph.num_edges();
-        let d = self.sheaf.vertex_dims[0]; // assuming constant dimension
-
-        // Sort edges by weight
-        let mut edge_indices: Vec<usize> = (0..m).collect();
-        edge_indices.sort_by(|&a, &b| {
-            let wa = self.graph.weight(self.graph.edges[a].0, self.graph.edges[a].1);
-            let wb = self.graph.weight(self.graph.edges[b].0, self.graph.edges[b].1);
-            wa.partial_cmp(&wb).unwrap_or(std::cmp::Ordering::Equal)
-        });
-
-        // Track connected components and their birth times
-        // Union-Find for tracking merges
-        let mut parent: Vec<usize> = (0..n).collect();
-        let _birth_time: Vec<f64> = vec![0.0; n]; // Each component born at t=0
-
-        fn find(parent: &mut Vec<usize>, x: usize) -> usize {
-            if parent[x] != x {
-                parent[x] = find(parent, parent[x]);
-            }
-            parent[x]
-        }
-
-        let mut barcode = Barcode::new();
-
-        // Start with n components, each with dim d → n*d total bars
-        for _ in 0..(n * d) {
-            barcode.bars.push(Bar {
-                birth: 0.0,
-                death: None,
-                dim: 0,
-            });
-        }
-
-        // Process edges in order
-        for ei in edge_indices {
-            let (u, v) = self.graph.edges[ei];
-            let w = self.graph.weight(u, v);
-            let ru = find(&mut parent, u);
-            let rv = find(&mut parent, v);
-            if ru != rv {
-                // Merge: d bars die (one component absorbs the other)
-                parent[ru] = rv;
-                // Kill d bars at this weight
-                let mut killed = 0;
-                for bar in &mut barcode.bars {
-                    if bar.death.is_none() && killed < d {
-                        bar.death = Some(w);
-                        killed += 1;
-                    }
-                }
-            }
-        }
-
-        barcode
+    /// H0 bars of the filtration that adds edges by weight. Vertices are
+    /// there from t = 0, so weights must be finite and not negative.
+    pub fn compute_persistent_h0(&self) -> Result<Barcode, SheafError> {
+        Ok(self.filtration()?.0)
     }
 
-    /// Compute persistent H⁰ via full Laplacian computation at each filtration step.
-    /// More accurate but slower.
-    pub fn compute_persistent_h0_exact(&self) -> Barcode {
-        let m = self.graph.num_edges();
-
-        // Sort edges by weight
-        let mut edge_indices: Vec<usize> = (0..m).collect();
-        edge_indices.sort_by(|&a, &b| {
-            let wa = self.graph.weight(self.graph.edges[a].0, self.graph.edges[a].1);
-            let wb = self.graph.weight(self.graph.edges[b].0, self.graph.edges[b].1);
-            wa.partial_cmp(&wb).unwrap_or(std::cmp::Ordering::Equal)
-        });
-
-        // Build filtration: subgraph at step k has first k edges (sorted by weight)
-        let mut prev_dim = self.sheaf.total_vertex_dim(); // fully disconnected: each vertex independent
-        let mut barcode = Barcode::new();
-
-        // At step 0 (no edges): H⁰ has dimension = total_vertex_dim
-        // All bars born at t=0
-        for _ in 0..prev_dim {
-            barcode.bars.push(Bar {
-                birth: 0.0,
-                death: None,
-                dim: 0,
-            });
-        }
-
-        for (step, &ei) in edge_indices.iter().enumerate() {
-            let (u, v) = self.graph.edges[ei];
-            let w = self.graph.weight(u, v);
-
-            // Build subgraph with edges up to this point
-            let mut subgraph = Graph::new(self.graph.n);
-            for &ej in &edge_indices[..=step] {
-                let (su, sv) = self.graph.edges[ej];
-                let sw = self.graph.weight(su, sv);
-                subgraph.add_weighted_edge(su, sv, sw);
-            }
-
-            // Build sheaf Laplacian on subgraph
-            // We need to subset the restriction maps
-            let mut sub_sheaf = self.sheaf.clone();
-            sub_sheaf.restriction_maps = Vec::new();
-            sub_sheaf.edge_dims = Vec::new();
-            for &ej in &edge_indices[..=step] {
-                sub_sheaf.restriction_maps
-                    .push(self.sheaf.restriction_maps[ej].clone());
-                sub_sheaf.edge_dims.push(self.sheaf.edge_dims[ej]);
-            }
-
-            let sl = SheafLaplacian::build(&sub_sheaf, &subgraph);
-            let new_dim = sl.kernel_dim();
-
-            // Kill (prev_dim - new_dim) bars at this weight
-            let killed = prev_dim - new_dim;
-            let mut count = 0;
-            for bar in &mut barcode.bars {
-                if bar.death.is_none() && count < killed {
-                    bar.death = Some(w);
-                    count += 1;
-                }
-            }
-            prev_dim = new_dim;
-        }
-
-        barcode
+    /// The same as `compute_persistent_h0`.
+    pub fn compute_persistent_h0_exact(&self) -> Result<Barcode, SheafError> {
+        self.compute_persistent_h0()
     }
 
-    /// Approximate H¹ via Euler characteristic.
-    /// χ = dim(C⁰) - dim(C¹) + dim(H¹), so H¹ = dim(C¹) - dim(C⁰) + dim(H⁰).
-    pub fn compute_h1_bars(&self) -> Barcode {
-        let _h0_barcode = self.compute_persistent_h0();
-        let _total_vertex_dim = self.sheaf.total_vertex_dim();
-        let _total_edge_dim = self.sheaf.total_edge_dim();
-        Barcode::new()
+    /// H1 bars of the same filtration. A graph has no 2-cells, so none dies.
+    pub fn compute_h1_bars(&self) -> Result<Barcode, SheafError> {
+        Ok(self.filtration()?.1)
+    }
+
+    fn filtration(&self) -> Result<(Barcode, Barcode), SheafError> {
+        self.sheaf.check(&self.graph)?;
+        let m = self.graph.num_edges();
+        let total = self.sheaf.total_vertex_dim();
+        require(
+            (m as u128) * (total as u128).pow(3) <= 10_000_000_000,
+            "the filtration is too large",
+        )?;
+        let weight = |e: usize| {
+            self.graph
+                .weight(self.graph.edges[e].0, self.graph.edges[e].1)
+        };
+        require(
+            (0..m).all(|e| weight(e).is_finite() && weight(e) >= 0.0),
+            "weights must be finite and not negative",
+        )?;
+        let mut order: Vec<usize> = (0..m).collect();
+        order.sort_by(|&a, &b| weight(a).total_cmp(&weight(b)));
+
+        let born = |t: f64, dim| Bar {
+            birth: t,
+            death: None,
+            dim,
+        };
+        let mut h0 = Barcode {
+            bars: vec![born(0.0, 0); total],
+        };
+        let mut h1 = Barcode::new();
+        let mut kernel = total;
+        let mut subgraph = Graph::new(self.graph.n)?;
+        let mut sub = Sheaf {
+            vertex_dims: self.sheaf.vertex_dims.clone(),
+            edge_dims: Vec::new(),
+            restriction_maps: Vec::new(),
+        };
+
+        for &e in &order {
+            let (u, v) = self.graph.edges[e];
+            let w = weight(e);
+            subgraph.add_weighted_edge(u, v, w)?;
+            sub.edge_dims.push(self.sheaf.edge_dims[e]);
+            sub.restriction_maps
+                .push(self.sheaf.restriction_maps[e].clone());
+            let next = SheafLaplacian::build(&sub, &subgraph)?
+                .kernel_dim()
+                .min(kernel);
+            let killed = kernel - next;
+            for bar in h0
+                .bars
+                .iter_mut()
+                .filter(|b| b.death.is_none())
+                .take(killed)
+            {
+                bar.death = Some(w);
+            }
+            // Equations of the new edge that removed nothing are new cycles.
+            for _ in killed..self.sheaf.edge_dims[e] {
+                h1.bars.push(born(w, 1));
+            }
+            kernel = next;
+        }
+        Ok((h0, h1))
     }
 }
 
@@ -220,10 +161,10 @@ mod tests {
 
     #[test]
     fn test_persistent_h0_empty_graph() {
-        let g = Graph::new(3);
-        let s = Sheaf::constant(&g, 1);
+        let g = Graph::new(3).unwrap();
+        let s = Sheaf::constant(&g, 1).unwrap();
         let ps = PersistentSheaf::new(g, s);
-        let barcode = ps.compute_persistent_h0();
+        let barcode = ps.compute_persistent_h0().unwrap();
         // 3 disconnected vertices: 3 bars, all infinite
         assert_eq!(barcode.len(), 3);
         for bar in &barcode.bars {
@@ -233,10 +174,10 @@ mod tests {
 
     #[test]
     fn test_persistent_h0_connected() {
-        let g = Graph::path(3);
-        let s = Sheaf::constant(&g, 1);
+        let g = Graph::path(3).unwrap();
+        let s = Sheaf::constant(&g, 1).unwrap();
         let ps = PersistentSheaf::new(g, s);
-        let barcode = ps.compute_persistent_h0();
+        let barcode = ps.compute_persistent_h0().unwrap();
         // Path(3) connected: 3 bars born, 2 die → 1 infinite
         assert_eq!(barcode.len(), 3);
         let infinite = barcode.bars.iter().filter(|b| b.death.is_none()).count();
@@ -245,10 +186,10 @@ mod tests {
 
     #[test]
     fn test_persistent_h0_complete() {
-        let g = Graph::complete(4);
-        let s = Sheaf::constant(&g, 1);
+        let g = Graph::complete(4).unwrap();
+        let s = Sheaf::constant(&g, 1).unwrap();
         let ps = PersistentSheaf::new(g, s);
-        let barcode = ps.compute_persistent_h0();
+        let barcode = ps.compute_persistent_h0().unwrap();
         // 4 vertices, 6 edges: 4 bars, 3 die → 1 infinite
         assert_eq!(barcode.len(), 4);
         let infinite = barcode.bars.iter().filter(|b| b.death.is_none()).count();
@@ -257,10 +198,10 @@ mod tests {
 
     #[test]
     fn test_betti_at_start() {
-        let g = Graph::complete(3);
-        let s = Sheaf::constant(&g, 1);
+        let g = Graph::complete(3).unwrap();
+        let s = Sheaf::constant(&g, 1).unwrap();
         let ps = PersistentSheaf::new(g, s);
-        let barcode = ps.compute_persistent_h0();
+        let barcode = ps.compute_persistent_h0().unwrap();
         // At t=0: 3 components
         let (b0, _) = barcode.betti_at(0.0);
         assert_eq!(b0, 3);
@@ -268,10 +209,10 @@ mod tests {
 
     #[test]
     fn test_betti_at_infinity() {
-        let g = Graph::complete(3);
-        let s = Sheaf::constant(&g, 1);
+        let g = Graph::complete(3).unwrap();
+        let s = Sheaf::constant(&g, 1).unwrap();
         let ps = PersistentSheaf::new(g, s);
-        let barcode = ps.compute_persistent_h0();
+        let barcode = ps.compute_persistent_h0().unwrap();
         // At t=∞: 1 component
         let (b0, _) = barcode.betti_at(100.0);
         assert_eq!(b0, 1);
@@ -279,10 +220,10 @@ mod tests {
 
     #[test]
     fn test_persistent_h0_dim2() {
-        let g = Graph::path(3);
-        let s = Sheaf::constant(&g, 2);
+        let g = Graph::path(3).unwrap();
+        let s = Sheaf::constant(&g, 2).unwrap();
         let ps = PersistentSheaf::new(g, s);
-        let barcode = ps.compute_persistent_h0();
+        let barcode = ps.compute_persistent_h0().unwrap();
         // 3 vertices × 2 = 6 bars, 2 edges × 2 = 4 die → 2 infinite
         assert_eq!(barcode.len(), 6);
         let infinite = barcode.bars.iter().filter(|b| b.death.is_none()).count();
@@ -291,10 +232,10 @@ mod tests {
 
     #[test]
     fn test_barcode_serialization() {
-        let g = Graph::path(3);
-        let s = Sheaf::constant(&g, 1);
+        let g = Graph::path(3).unwrap();
+        let s = Sheaf::constant(&g, 1).unwrap();
         let ps = PersistentSheaf::new(g, s);
-        let barcode = ps.compute_persistent_h0();
+        let barcode = ps.compute_persistent_h0().unwrap();
         let json = serde_json::to_string(&barcode).unwrap();
         let deserialized: Barcode = serde_json::from_str(&json).unwrap();
         assert_eq!(deserialized.len(), barcode.len());
@@ -302,10 +243,10 @@ mod tests {
 
     #[test]
     fn test_exact_persistent_h0() {
-        let g = Graph::path(3);
-        let s = Sheaf::constant(&g, 1);
+        let g = Graph::path(3).unwrap();
+        let s = Sheaf::constant(&g, 1).unwrap();
         let ps = PersistentSheaf::new(g, s);
-        let barcode = ps.compute_persistent_h0_exact();
+        let barcode = ps.compute_persistent_h0_exact().unwrap();
         assert_eq!(barcode.len(), 3);
         let infinite = barcode.bars.iter().filter(|b| b.death.is_none()).count();
         assert_eq!(infinite, 1);
